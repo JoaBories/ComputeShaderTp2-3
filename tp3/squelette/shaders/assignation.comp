@@ -1,0 +1,70 @@
+#version 430 core
+layout(local_size_x = 64, local_size_y = 8) in;
+// x : indice de cluster, y : indice de lumiere
+
+struct PointLight {
+    vec4 positionRadius; // xyz : position (repere MONDE), w : rayon
+    vec4 colorIntensity; // rgb : couleur, w : intensite
+};
+
+struct AABB {
+    vec4 min; // xyz : corner min, w : unused useful for std430
+    vec4 max; // xyz : corner max, w : unused useful for std430
+};
+
+layout(std430, binding = 0) readonly buffer Lights {
+    PointLight lights[];
+};
+
+layout(std430, binding = 1) readonly buffer Vis {
+    uint visibleCount; // compte les lumieres retenues
+    uint visible[]; // indices des lumieres retenues
+};
+
+layout(std430, binding = 2) readonly buffer Cluster {
+    AABB aabb[];
+};
+
+layout(std430, binding = 3) buffer LightCount {
+    uint lightCount[]; // par cluster
+};
+layout(std430, binding = 4) writeonly buffer LightIndices {
+    uint lightIndices[]; // cluster * MAX_PER_CLUSTER + slot
+};
+layout(std430, binding = 5) buffer Overflow {
+    uint overflow[]; // drapeau par cluster
+};
+
+uniform uint numLights;
+uniform uint numCluster;
+uniform uint maxPerCluster;
+
+// Distance carree entre ‘c‘ et la boite [mn, mx]
+float distSqAABB(vec3 c, vec3 mn, vec3 mx) {
+    vec3 q = max(mn - c, max(c - mx, vec3(0.0)));
+    return dot(q, q);
+}
+// Intersection si distSqAABB(center, mn, mx) <= r * r
+
+void main() {
+    int c = int(gl_GlobalInvocationID.x);
+    int v = int(gl_GlobalInvocationID.y);
+    
+    if (c > numCluster) return;
+    if (v > visibleCount) return;
+    
+    vec3 min_c = aabb[c].min.xyz;
+    vec3 max_c = aabb[c].max.xyz;
+    vec4 posr = lights[visible[v]].positionRadius;
+    
+    if (distSqAABB(posr.xyz, min_c, max_c) <= posr.w * posr.w)
+    {
+        uint index = atomicAdd(lightCount[c], 1u);
+        if (index < maxPerCluster) {
+            lightIndices[c * maxPerCluster + index] = visible[v];
+        }
+        else {
+            atomicAdd(overflow[c], 1u);
+        }
+    }
+}

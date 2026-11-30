@@ -10,9 +10,17 @@
 constexpr bool useSampleFrustrum = false;
 constexpr bool debugLight = false;
 
-constexpr size_t Nx = 10;
-constexpr size_t Ny = 10;
-constexpr size_t Nz = 10;
+constexpr size_t Nx = 16;
+constexpr size_t Ny = 9;
+constexpr size_t Nz = 24;
+constexpr size_t N = Nx * Ny * Nz;
+constexpr size_t MAX_LIGHTS_PER_CLUSTER = 16;
+
+struct Cluster
+{
+  glm::vec4 minXYZ;
+  glm::vec4 maxXYZ;
+};
 
 void cullLights(GLuint visSSBO, GLuint shader)
 {
@@ -31,7 +39,7 @@ void cullLights(GLuint visSSBO, GLuint shader)
     const glm::vec3 look(std::cos(pitch) * std::sin(yaw), std::sin(pitch), -std::cos(pitch) * std::cos(yaw));
     constexpr glm::vec3 eye(32.f, 8.f, 42.f);
     const glm::mat4 view = glm::lookAt(eye, eye+look, glm::vec3(0.f, 1.f, 0.f));
-    vp = projMatrix() * view; 
+    vp = projMatrix() * view;
   }
   else
   {
@@ -79,13 +87,27 @@ void clustering(GLuint clusterSSBO, GLuint shader)
   
   glUseProgram(shader);
   glUniform3ui(glGetUniformLocation(shader, "N"), Nx, Ny, Nz);
-  glUniform2f(glGetUniformLocation(shader, "S"), (GLfloat)windowWidth(), (GLfloat)windowHeight());
-  glUniform2f(glGetUniformLocation(shader, "Z"), NearPane(), FarPane());
-
-  const int ttCluster = Nx * Ny * Nz;
+  glUniform2ui(glGetUniformLocation(shader, "screenSize"), windowWidth(), windowHeight());
+  glUniform2f(glGetUniformLocation(shader, "screenPanes"), NearPane(), FarPane());
+  glUniformMatrix4fv(glGetUniformLocation(shader, "InvProj"), 1, false, &glm::inverse(projMatrix())[0][0]);
+  glUniformMatrix4fv(glGetUniformLocation(shader, "InvView"), 1, false, &glm::inverse(viewMatrix())[0][0]);
   
   glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-  glDispatchCompute(ceilDiv(ttCluster, 256), 1, 1);
+  glDispatchCompute(Nx, Ny, Nz);
+}
+
+void assignation(const GLuint lightCountSSBO, const GLuint overflowSSBO, GLuint shader)
+{
+  clearSSBO(lightCountSSBO, 0);
+  clearSSBO(overflowSSBO, 0);
+  
+  glUseProgram(shader);
+  glUniform1ui(glGetUniformLocation(shader, "numLights"), nLights());
+  glUniform1ui(glGetUniformLocation(shader, "numCluster"), N);
+  glUniform1ui(glGetUniformLocation(shader, "maxPerCluster"), MAX_LIGHTS_PER_CLUSTER);
+  
+  glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+  glDispatchCompute(ceilDiv(N, 64), ceilDiv(nLights(), 8), 1);
 }
 
 int main(int argc, char** argv) {
@@ -100,28 +122,41 @@ int main(int argc, char** argv) {
 
   const GLuint cullShader = loadComputeProgram("lightCulling.comp");
   const GLuint clusterShader = loadComputeProgram("clustering.comp");
+  const GLuint assignationShader = loadComputeProgram("assignation.comp");
 
-  GLuint lightSSBO = 0;
+  GLuint lightSSBO = makeSSBO(0, (GLsizeiptr)(nLights() * 8 * sizeof(float)), lights().data());
   GLuint visibility = makeSSBO(1, (GLsizeiptr)(nLights() * sizeof(GLuint)), nullptr);
-  GLuint clusterSSBO = makeSSBO(2, Nx*Ny*Nz* 8 * sizeof(GLfloat), nullptr);
+  GLuint clusterSSBO = makeSSBO(2, N * sizeof(Cluster), nullptr);
+  GLuint clusterLightCountSSBO = makeSSBO(3, N * sizeof(GLuint), nullptr);
+  GLuint clusterLightsSSBO = makeSSBO(4, N * sizeof(GLuint) * MAX_LIGHTS_PER_CLUSTER, nullptr);
+  GLuint overflowSSBO = makeSSBO(5, N * sizeof(GLuint), nullptr);
   
   while (!windowShouldClose()) {
     updateLights(static_cast<float>(glfwGetTime()));
-    lightSSBO = makeSSBO(0, (GLsizeiptr)(nLights() * 8 * sizeof(float)), lights().data());
+    
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, lightSSBO);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)(nLights() * 8 * sizeof(float)), lights().data());
+    
     cullLights(visibility, cullShader);
     clustering(clusterSSBO, clusterShader);
+    assignation(clusterLightCountSSBO, overflowSSBO, assignationShader);
     
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     renderGBuffer(debugLight ? lightSSBO : 0);
-    displayPreview();
+    displayDebugLight(MAX_LIGHTS_PER_CLUSTER);
     pollAndSwap();
   }
   
   glDeleteBuffers(1, &visibility);
   glDeleteBuffers(1, &lightSSBO);
   glDeleteBuffers(1, &clusterSSBO);
+  glDeleteBuffers(1, &clusterLightCountSSBO);
+  glDeleteBuffers(1, &clusterLightsSSBO);
+  glDeleteBuffers(1, &overflowSSBO);
+  
   glDeleteProgram(cullShader);
   glDeleteProgram(clusterShader);
+  glDeleteProgram(assignationShader);
   
   shutdownWindow();
   return 0;

@@ -36,6 +36,7 @@ int windowHeight();
 void renderGBuffer(GLuint lightSSBO);
 void displayTexture(GLuint texture);
 void displayPreview();
+void displayDebugLight(size_t maxPerLight);
 GLuint gbufferPosition();
 GLuint gbufferNormal();
 GLuint gbufferAlbedo();

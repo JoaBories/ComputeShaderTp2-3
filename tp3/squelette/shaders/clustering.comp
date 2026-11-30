@@ -1,35 +1,63 @@
 #version 430 core
-layout(local_size_x = 256) in;
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 
 struct AABB {
     vec4 min; // xyz : corner min, w : unused useful for std430
     vec4 max; // xyz : corner max, w : unused useful for std430
 };
 
-layout(std430, binding = 2) buffer Cluster {
+layout(std430, binding = 2) writeonly buffer Cluster {
     AABB aabb[];
 };
 
 uniform uvec3 N;
-uniform vec2 screenSize;
+uniform uvec2 screenSize;
 uniform vec2 screenPanes;
+uniform mat4 InvProj;
+uniform mat4 InvView;
 
-ivec3 idtopos(int id)
+uvec3 idtopos(int id)
 {
     uint x = id % N.x;
     uint y = (id / N.x) % N.y;
     uint z = id / (N.x * N.y);
-    return ivec3(x, y, z);
+    return uvec3(x, y, z);
 }
 
-int postoid(ivec3 pos)
+int postoid(uvec3 pos)
 {
     return int(pos.x + pos.y * N.x + pos.z * N.x * N.y);
 }
 
-void main() {
-    int id = int(gl_GlobalInvocationID.x);
-    if(id > (N.x * N.y * N.z)) return;
+vec3 deproject(vec3 pos)
+{
+    vec4 screenPos = vec4(pos, 1.0);
+    vec4 viewPos = InvProj * InvView * screenPos;
     
-    ivec3 pos = idtopos(id);
+    return viewPos.xyz;
+}
+
+void main() {
+    uvec3 pos = gl_GlobalInvocationID.xyz;
+    if (pos.x > N.x || pos.y > N.y || pos.z > N.z) return;
+    
+    uint index = postoid(pos);
+    
+    vec2 clusterSize = screenSize / N.xy;
+    float zSize = (screenPanes.y - screenPanes.x) / N.z;
+    
+    vec2 min_xy = pos.xy * clusterSize;
+    vec2 max_xy = (pos.xy + 1) * clusterSize;
+    
+    float min_z = screenPanes.x + pos.z * zSize;
+    float max_z = screenPanes.x + (pos.z + 1) * zSize;
+    
+    vec3 min_screen = vec3(min_xy, min_z);
+    vec3 max_screen = vec3(max_xy, max_z);
+    
+    vec3 min_view = deproject(min_screen);
+    vec3 max_view = deproject(max_screen);
+    
+    aabb[index].min = vec4(min_view, 0.0);
+    aabb[index].max = vec4(max_view, 0.0);
 }
