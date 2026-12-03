@@ -671,6 +671,8 @@ void displayDebugLight(const size_t maxPerLight)
   
   glUniform1ui(glGetUniformLocation(gDebugLightProg, "maxPerLight"), maxPerLight);
   
+  glUniform1ui(glGetUniformLocation(gDebugLightProg, "uNumLight"), nLights());
+  
   glBindVertexArray(gQuad);
   glDrawArrays(GL_TRIANGLES, 0, 6);
   glActiveTexture(GL_TEXTURE0);
